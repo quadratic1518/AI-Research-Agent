@@ -9,6 +9,8 @@ from langchain.tools import tool
 from langchain_community.tools import DuckDuckGoSearchResults
 from langchain_community.utilities import WikipediaAPIWrapper
 
+from sources import registry
+
 
 def unavailable(service: str, error: Exception) -> str:
     return (
@@ -33,17 +35,24 @@ def save_text_to_file(data: str) -> str:
 ddg_client = DuckDuckGoSearchResults(
     max_results=5,
     backend="duckduckgo",
-    output_format="string",
+    output_format="list",
 )
+
+
+def cite(title: str, url: str, text: str) -> str:
+    """Register a source and label its text with the citation number."""
+    return f"[{registry.add(title, url)}] {title}\n{text}"
 
 
 @tool
 def web_search(query: str) -> str:
     """Search the internet for research information and sources."""
     try:
-        return ddg_client.invoke(query) or "No web results found. Do not invent sources."
+        results = ddg_client.invoke(query)
+        found = [cite(r["title"], r["link"], r["snippet"]) for r in results]
     except Exception as error:
         return unavailable("Web search", error)
+    return "\n\n".join(found) or "No web results found. Do not invent sources."
 
 
 wikipedia.set_user_agent(
@@ -56,9 +65,13 @@ wiki_wrapper = WikipediaAPIWrapper(top_k_results=2, doc_content_chars_max=1500)
 def wikipedia_search(query: str) -> str:
     """Search Wikipedia for definitions and background information."""
     try:
-        return wiki_wrapper.run(query)
+        found = [
+            cite(doc.metadata["title"], doc.metadata["source"], doc.page_content)
+            for doc in wiki_wrapper.load(query)
+        ]
     except Exception as error:
         return unavailable("Wikipedia", error)
+    return "\n\n".join(found) or "No Wikipedia results found."
 
 
 arxiv_client = arxiv.Client(page_size=3, num_retries=2)
@@ -70,10 +83,11 @@ def arxiv_research(query: str) -> str:
     try:
         search = arxiv.Search(query=query[:300], max_results=3)
         papers = [
-            f"Title: {paper.title}\n"
-            f"Published: {paper.published.date()}\n"
-            f"URL: {paper.entry_id}\n"
-            f"Summary: {paper.summary[:900]}"
+            cite(
+                paper.title,
+                paper.entry_id,
+                f"Published: {paper.published.date()}\n{paper.summary[:900]}",
+            )
             for paper in arxiv_client.results(search)
         ]
     except Exception as error:
