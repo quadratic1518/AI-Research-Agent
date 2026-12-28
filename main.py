@@ -1,4 +1,4 @@
-"""AI Research Agent v1.1: a terminal research assistant."""
+"""AI Research Agent v1.2: a terminal research assistant."""
 
 import json
 import os
@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 
+from sources import registry
 from tools import research_tools
 
 MODEL = "openai/gpt-oss-20b"
@@ -36,8 +37,6 @@ class ResponseModel(BaseModel):
 
     response: str = Field(description="Detailed response to the research query")
     summary: str = Field(description="Short summary of the research")
-    source: list[str] = Field(description="Sources or URLs supporting the research")
-    tools_used: list[str] = Field(description="Names of tools used during research")
 
 
 AGENT_PROMPT = """
@@ -50,8 +49,9 @@ Follow these rules:
 4. Use tables only for comparisons, with at most 3 columns and short cells.
 5. Use research tools whenever necessary.
 6. If a tool fails, try another one and say what could not be checked.
-7. End with a "Sources" list of the exact URLs returned by the tools.
-   Never invent a source.
+7. Tool results are numbered like [1]. After each factual claim, cite the
+   number of the result that supports it. Cite only numbers you were given,
+   and only if that result really says it. Do not write a Sources list or URLs.
 8. Save to a file only if the user asks you to.
 """
 
@@ -61,11 +61,9 @@ Convert the supplied research answer into a structured response.
 Rules:
 - Preserve the important information.
 - Keep the response in clean Markdown.
-- Move source URLs into the source field and remove the Sources list
-  from the response field.
-- Write a short summary in the summary field only.
-- Include only URLs that appear in the research answer. Never invent URLs.
-- Use the supplied tool names for tools_used.
+- Keep every citation number such as [1] next to the claim it supports.
+  Never add, change or renumber citations.
+- Write a short summary, without citations, in the summary field only.
 - Do not add unrelated information.
 """
 
@@ -96,21 +94,14 @@ def run_research(query: str) -> tuple[str, list[str]]:
     return result["messages"][-1].content, tools_used
 
 
-def format_answer(query: str, answer: str, tools_used: list[str]) -> ResponseModel:
-    """Turn the research answer into the four-field structure."""
+def format_answer(query: str, answer: str) -> ResponseModel:
+    """Turn the research answer into a response and a summary."""
     client = Groq(timeout=TIMEOUT_SECONDS, max_retries=2)
     completion = client.chat.completions.create(
         model=MODEL,
         messages=[
             {"role": "system", "content": FORMATTER_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Question: {query}\n\n"
-                    f"Research answer:\n{answer}\n\n"
-                    f"Actual tools used: {json.dumps(tools_used)}"
-                ),
-            },
+            {"role": "user", "content": f"Question: {query}\n\nResearch answer:\n{answer}"},
         ],
         response_format={
             "type": "json_schema",
@@ -121,9 +112,25 @@ def format_answer(query: str, answer: str, tools_used: list[str]) -> ResponseMod
             },
         },
     )
-    result = ResponseModel.model_validate_json(completion.choices[0].message.content)
-    result.tools_used = tools_used
-    return result
+    return ResponseModel.model_validate_json(completion.choices[0].message.content)
+
+
+def show_sources(cited: list, rejected: int) -> None:
+    if cited:
+        lines = [f"{title} - {url}" for title, url in cited]
+        show_list("SOURCES", "yellow", lines, "", True)
+    else:
+        console.print(
+            "\nWarning: this answer cites no retrieved source. Treat it as unverified.",
+            style="bold red",
+        )
+        lines = [f"{title} - {url}" for title, url in registry.all()]
+        show_list("RETRIEVED BUT NOT CITED", "yellow", lines, "Nothing was retrieved.", False)
+    if rejected:
+        console.print(
+            f"Removed {rejected} citation(s) that matched no retrieved source.",
+            style="yellow",
+        )
 
 
 def clean_markdown(text: str) -> str:
@@ -183,6 +190,7 @@ def main() -> int:
         return 1
 
     query = ask_question()
+    registry.clear()
 
     try:
         with console.status("Researching..."):
@@ -195,9 +203,10 @@ def main() -> int:
         console.print("[red]The model returned an empty answer. Try again.[/red]")
         return 1
 
+    result = None
     try:
         with console.status("Formatting..."):
-            result = format_answer(query, answer, tools_used)
+            result = format_answer(query, answer)
     except Exception as error:
         # The research already succeeded, so show it instead of losing it.
         console.print(
@@ -205,14 +214,18 @@ def main() -> int:
             style="yellow",
             markup=False,
         )
-        show_panel(answer, "RESEARCH RESPONSE", "cyan")
-        show_list("TOOLS USED", "magenta", tools_used, "No tools used.", False)
-        return 0
 
-    show_panel(result.response, "RESEARCH RESPONSE", "cyan")
-    show_panel(result.summary, "SUMMARY", "green")
-    show_list("SOURCES", "yellow", result.source, "No sources available.", True)
-    show_list("TOOLS USED", "magenta", result.tools_used, "No tools used.", False)
+    response = result.response if result else answer
+    # If the formatter dropped the citations, keep the original answer.
+    if registry.check(answer)[1] and not registry.check(response)[1]:
+        response = answer
+    response, cited, rejected = registry.check(response)
+
+    show_panel(response, "RESEARCH RESPONSE", "cyan")
+    if result:
+        show_panel(registry.strip(result.summary), "SUMMARY", "green")
+    show_sources(cited, rejected)
+    show_list("TOOLS USED", "magenta", tools_used, "No tools used.", False)
     return 0
 
 
