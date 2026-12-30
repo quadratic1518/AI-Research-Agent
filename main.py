@@ -68,6 +68,13 @@ def main() -> int:
 
     if report.warning:
         console.print(report.warning, style="yellow", markup=False)
+    if not report.is_report:
+        console.print(Markdown(report.response))
+        if report.cited:
+            show_sources(report.cited, report.retrieved, report.rejected)
+        elif report.tools_used:
+            console.print("No retrieved source is cited, so treat this as unverified.")
+        return 0
     show_panel(report.response, "RESEARCH RESPONSE", "cyan")
     if report.summary:
         show_panel(report.summary, "SUMMARY", "green")
