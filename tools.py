@@ -108,3 +108,6 @@ research_tools = [
     save_text_to_file,
     count_words,
 ]
+
+# The web app offers a download button, so it must not write files on the server.
+web_tools = [t for t in research_tools if t is not save_text_to_file]
