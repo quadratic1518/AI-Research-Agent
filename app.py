@@ -34,6 +34,13 @@ def show_report(question: str, report: Report, key: int) -> None:
     if report.warning:
         st.warning(report.warning)
     st.markdown(report.response)
+    if not report.is_report:
+        if report.cited:
+            st.caption("Sources")
+            st.markdown(source_list(report.cited))
+        elif report.tools_used:
+            st.caption("No retrieved source is cited, so treat this as unverified.")
+        return
     if report.summary:
         st.info(f"**Summary**\n\n{report.summary}")
 
