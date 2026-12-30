@@ -1,6 +1,7 @@
 """Keeps track of the URLs the tools really returned, and checks citations."""
 
 import re
+from contextvars import ContextVar
 from threading import Lock
 
 # [1], [1, 2] and the 【1】 style that gpt-oss models sometimes write.
@@ -12,9 +13,6 @@ CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
 class SourceRegistry:
     def __init__(self) -> None:
         self._lock = Lock()  # the agent may run tools in parallel
-        self.clear()
-
-    def clear(self) -> None:
         self._sources: list[tuple[str, str]] = []  # (title, url)
 
     def add(self, title: str, url: str) -> int:
@@ -58,4 +56,19 @@ class SourceRegistry:
         return "".join(parts), [self._sources[n - 1] for n in cited], rejected
 
 
-registry = SourceRegistry()
+class CurrentRegistry:
+    """Gives each research run (and each web user) its own SourceRegistry."""
+
+    def __init__(self) -> None:
+        self._current: ContextVar[SourceRegistry] = ContextVar("sources")
+
+    def clear(self) -> None:
+        self._current.set(SourceRegistry())
+
+    def __getattr__(self, name: str):
+        if self._current.get(None) is None:
+            self.clear()
+        return getattr(self._current.get(), name)
+
+
+registry = CurrentRegistry()
