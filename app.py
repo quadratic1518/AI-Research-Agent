@@ -1,4 +1,4 @@
-"""AI Research Agent v2.0: web app. Run with: streamlit run app.py"""
+"""AI Research Agent v2.1: web app. Run with: streamlit run app.py"""
 
 import os
 import re
@@ -7,6 +7,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from agent import Report, ResearchError, research
+from pdf_summary import MAX_FILE_MB, summarize_pdf
 from tools import web_tools
 
 
@@ -66,6 +67,26 @@ def show_report(question: str, report: Report, key: int) -> None:
     )
 
 
+def show_pdf_summary(result) -> None:
+    with st.container(border=True):
+        st.subheader("PDF summary")
+        st.text(result.name)
+        if result.pages_read < result.total_pages:
+            st.warning(
+                f"The document is long, so this covers only the first "
+                f"{result.pages_read} of {result.total_pages} pages (the last one "
+                f"may be partly read)."
+            )
+        st.markdown(result.text)
+        st.download_button(
+            "Download summary",
+            result.text,
+            file_name="pdf_summary.md",
+            mime="text/markdown",
+            on_click="ignore",
+        )
+
+
 load_dotenv()
 st.set_page_config(page_title="AI Research Agent", page_icon="🔎")
 st.title("AI Research Agent")
@@ -78,8 +99,29 @@ if not os.getenv("GROQ_API_KEY"):
 history = st.session_state.setdefault("history", [])
 
 with st.sidebar:
+    st.header("Summarize a PDF")
+    upload = st.file_uploader(f"PDF up to {MAX_FILE_MB} MB", type="pdf")
+    summarize = st.button("Summarize", disabled=upload is None, width="stretch")
+    st.caption("The document's text is sent to Groq.")
+    st.divider()
     if st.button("Clear history", width="stretch"):
         history.clear()
+        st.session_state.pop("pdf", None)
+
+if summarize and upload is not None:
+    st.session_state.pop("pdf", None)
+    try:
+        with st.status("Working...") as status:
+            st.session_state["pdf"] = summarize_pdf(
+                upload.name, upload.getvalue(), lambda text: status.update(label=text)
+            )
+            status.update(label="Done", state="complete")
+    except ResearchError as error:
+        status.update(label="Failed", state="error")
+        st.error(str(error))
+
+if "pdf" in st.session_state:
+    show_pdf_summary(st.session_state["pdf"])
 
 for index, (question, report) in enumerate(history):
     st.chat_message("user").text(question)
