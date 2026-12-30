@@ -30,10 +30,21 @@ class ResponseModel(BaseModel):
 
     response: str = Field(description="Detailed response to the research query")
     summary: str = Field(description="Short summary of the research")
+    is_report: bool = Field(
+        description=(
+            "False if the user asked for no report or a short or direct answer, "
+            "or the message is a greeting, small talk or a simple question. "
+            "True otherwise."
+        )
+    )
 
 
 AGENT_PROMPT = """
 You are an advanced AI research assistant.
+
+What the user asks about length and format overrides the rules below.
+If they want a short answer or no report, reply in a few plain sentences
+without headings or tables. Reply to greetings briefly, without tools.
 
 Follow these rules:
 1. Give a detailed, accurate and relevant answer without repetition.
@@ -58,6 +69,7 @@ Rules:
   Never add, change or renumber citations.
 - Write a short summary, without citations, in the summary field only.
 - Do not add unrelated information.
+- Set is_report from what the user asked for in the question.
 """
 
 
@@ -146,6 +158,7 @@ class Report:
     rejected: int = 0
     tools_used: list = field(default_factory=list)
     warning: str = ""
+    is_report: bool = True
 
 
 class ResearchError(Exception):
@@ -172,7 +185,9 @@ def research(query: str, tools: list = research_tools, on_stage=lambda text: Non
         # The research already succeeded, so keep it instead of losing it.
         warning = f"Formatting failed. {explain_error(error)} Showing the unformatted answer."
 
-    response = result.response if result else answer
+    is_report = result.is_report if result else True
+    # A plain answer is shown as written, so it is not expanded or restyled.
+    response = result.response if result and is_report else answer
     # If the formatter dropped the citations, keep the original answer.
     if registry.check(answer)[1] and not registry.check(response)[1]:
         response = answer
@@ -180,7 +195,10 @@ def research(query: str, tools: list = research_tools, on_stage=lambda text: Non
 
     return Report(
         response=clean_markdown(response),
-        summary=clean_markdown(registry.strip(result.summary)) if result else "",
+        summary=(
+            clean_markdown(registry.strip(result.summary)) if result and is_report else ""
+        ),
+        is_report=is_report,
         cited=cited,
         retrieved=registry.all(),
         rejected=rejected,
